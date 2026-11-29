@@ -1,0 +1,8 @@
+{
+  "name": "cangling-legend",
+  "private": true,
+  "description": "苍铃传说：一部原创的浏览器像素角色扮演游戏",
+  "scripts": {
+    "start": "python3 -m http.server --bind 0.0.0.0 8734"
+  }
+}
