@@ -21,7 +21,10 @@
   const keys = {};
   const pressed = {};
   const keyTime = {};
+  const kbDown = {};
+  const padDown = {};
   let stamp = 0;
+  const WATCH = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Enter", "Escape", "KeyW", "KeyA", "KeyS", "KeyD", "KeyZ", "KeyX", "KeyM", "ShiftLeft", "ShiftRight"];
   const G = {
     mode: "title",
     titleIndex: 0,
@@ -80,8 +83,8 @@
     resize();
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", (e) => { keys[e.code] = false; });
-    window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     canvas.addEventListener("pointerdown", onPointer);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { G.fontReady = true; });
     Audio.playSong("title");
@@ -89,30 +92,100 @@
   }
 
   function resize() {
+    if (AB.Touch && AB.Touch.prepare) AB.Touch.prepare();
     const dpr = root.devicePixelRatio || 1;
-    const scale = Math.max(1, Math.floor(Math.min((root.innerWidth || 960) * dpr / IW, (root.innerHeight || 720) * dpr / IH)));
+    const view = (AB.Touch && AB.Touch.playBox && AB.Touch.playBox()) || {
+      x: 0,
+      y: 0,
+      w: root.innerWidth || 960,
+      h: root.innerHeight || 720,
+    };
+    const scale = Math.max(1, Math.floor(Math.min(view.w * dpr / IW, view.h * dpr / IH)));
     G.scale = scale;
     canvas.width = IW * scale;
     canvas.height = IH * scale;
-    canvas.style.width = (IW * scale / dpr) + "px";
-    canvas.style.height = (IH * scale / dpr) + "px";
+    const cssW = IW * scale / dpr;
+    const cssH = IH * scale / dpr;
+    canvas.style.width = cssW + "px";
+    canvas.style.height = cssH + "px";
+    canvas.style.left = (view.x + (view.w - cssW) / 2) + "px";
+    canvas.style.top = (view.y + (view.h - cssH) / 2) + "px";
+    canvas.style.transform = "none";
     ctx.imageSmoothingEnabled = false;
+    if (AB.Touch && AB.Touch.place) AB.Touch.place();
+  }
+  AB.Game.relayout = resize;
+
+  function applyCode(code) {
+    const down = !!(kbDown[code] || padDown[code]);
+    if (down && !keys[code]) {
+      pressed[code] = true;
+      keyTime[code] = ++stamp;
+    }
+    keys[code] = down;
   }
 
-  function onKey(e) {
-    const watch = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Enter", "Escape", "KeyW", "KeyA", "KeyS", "KeyD", "KeyZ", "KeyX", "KeyM", "ShiftLeft", "ShiftRight"];
-    if (watch.indexOf(e.code) >= 0) e.preventDefault();
-    if (!keys[e.code]) {
-      pressed[e.code] = true;
-      keyTime[e.code] = ++stamp;
-    }
-    keys[e.code] = true;
+  function noteActivity() {
     Audio.ensure();
-    if (e.code === "KeyM") toggleMute();
     if (G.mode === "title" && (!Audio.current || Audio.current.id !== "title")) Audio.playSong("title");
   }
 
+  function onKey(e) {
+    if (WATCH.indexOf(e.code) < 0) return;
+    e.preventDefault();
+    if (e.code === "KeyM") toggleMute();
+    kbDown[e.code] = true;
+    applyCode(e.code);
+    noteActivity();
+  }
+
+  function onKeyUp(e) {
+    if (!kbDown[e.code]) return;
+    kbDown[e.code] = false;
+    applyCode(e.code);
+  }
+
+  function onBlur() {
+    for (const k in kbDown) kbDown[k] = false;
+    if (AB.Touch && AB.Touch.releaseTransient) AB.Touch.releaseTransient();
+    else for (const k in padDown) padDown[k] = false;
+    const seen = {};
+    for (let i = 0; i < WATCH.length; i++) seen[WATCH[i]] = true;
+    for (const k in keys) seen[k] = true;
+    for (const code in seen) applyCode(code);
+  }
+
+  AB.Pad = {
+    set(code, down) {
+      const next = !!down;
+      if (!!padDown[code] === next) return;
+      padDown[code] = next;
+      applyCode(code);
+      noteActivity();
+    },
+    assign(next) {
+      for (const code in next) padDown[code] = !!next[code];
+    },
+    flush() {
+      const seen = {};
+      for (let i = 0; i < WATCH.length; i++) seen[WATCH[i]] = true;
+      for (const k in keys) seen[k] = true;
+      for (const code in seen) applyCode(code);
+    },
+    pulse(code) {
+      pressed[code] = true;
+      keyTime[code] = ++stamp;
+      keys[code] = true;
+      padDown[code] = true;
+    },
+    mute() {
+      toggleMute();
+      noteActivity();
+    },
+  };
+
   function onPointer(e) {
+    if (e.pointerType === "touch" || e.pointerType === "pen") e.preventDefault();
     const r = canvas.getBoundingClientRect();
     const x = (e.clientX - r.left) * (canvas.width / r.width) / G.scale;
     const y = (e.clientY - r.top) * (canvas.height / r.height) / G.scale;
@@ -168,6 +241,17 @@
         return;
       }
     }
+    if (tapAdvances()) G.autoConfirm = true;
+  }
+
+  function tapAdvances() {
+    if (G.mode === "ending") return true;
+    if (G.ui && G.ui.type === "dlg") return true;
+    if (G.mode === "battle" && G.battle) {
+      const p = G.battle.phase;
+      return p === "msg" || p === "intro" || p === "logs";
+    }
+    return false;
   }
 
   function frame() {
@@ -1803,8 +1887,14 @@
       text((who ? who.name : "") + " Lv" + (who ? who.level : 1), 12, 146, "#16324e", 12);
     }
     fill("#102038", 0, 188, IW, 52);
-    text("移动：方向键或 WASD", 12, 196, "#f4e6c4", 12);
-    text("确认 Z、回车　取消 X、Esc　静音 M", 12, 214, "#f4e6c4", 12);
+    const touchOn = AB.Touch && AB.Touch.visible && AB.Touch.visible();
+    if (touchOn) {
+      text("左下按住走，右边确认", 12, 196, "#f4e6c4", 12);
+      text("取消打开菜单，点跑切换", 12, 214, "#f4e6c4", 12);
+    } else {
+      text("移动：方向键或 WASD", 12, 196, "#f4e6c4", 12);
+      text("确认 Z、回车　取消 X、Esc　静音 M", 12, 214, "#f4e6c4", 12);
+    }
   }
 
   function drawEnding() {
